@@ -16,6 +16,8 @@
 #ifndef UTILS_LOG_H_
 #define UTILS_LOG_H_
 
+#include "../log_filename.h"
+
 #include <stdlib.h>
 
 #include <iostream>
@@ -67,12 +69,12 @@ class Logger {
 };
 
 #define LOG(severity) ::wenet::Logger( \
-    ::wenet::severity, __func__, __FILE__, __LINE__)
+    ::wenet::severity, __func__, CANMV_LOG_FILE_NAME, __LINE__)
 
 #define CHECK(test) \
 do { \
   if (!(test)) { \
-    std::cerr << "CHECK (" << __func__ << "():" << __FILE__ << ":" \
+    std::cerr << "CHECK (" << __func__ << "():" << CANMV_LOG_FILE_NAME << ":" \
               << __LINE__ << ") " << #test << std::endl; \
     exit(-1); \
   } \

@@ -112,6 +112,12 @@ endif
 # Remove unused sections.
 COPT += -fdata-sections -ffunction-sections
 
+# Shorten runtime diagnostics without changing paths in debug info.
+# The root can end in '/', so match both raw and normalized paths.
+SDK_DIAGNOSTIC_PREFIXES := $(sort $(foreach dir,src include,$(SDK_SRC_ROOT_DIR)/$(dir)/ $(abspath $(SDK_SRC_ROOT_DIR)/$(dir))/))
+COPT += $(foreach prefix,$(SDK_DIAGNOSTIC_PREFIXES),-fmacro-prefix-map=$(prefix)=)
+COPT += -fmacro-prefix-map=$(BUILD)/=
+
 CWARN := -Wall -Werror 
 CWARN += -Wno-int-conversion
 
@@ -303,6 +309,8 @@ LV_CFLAGS := -DMICROPY_FREETYPE=1
 
 LVGL_BINDING_DIR = 3rd-party/lv_bindings
 LVGL_DIR = $(LVGL_BINDING_DIR)/lvgl
+# Inline LVGL headers can also emit diagnostics in other translation units.
+COPT += -fmacro-prefix-map=$(LVGL_DIR)/src/= -fmacro-prefix-map=./$(LVGL_DIR)/src/=
 LVGL_CONFIG_HEADERS = $(LVGL_BINDING_DIR)/lv_conf.h
 ifeq ($(CONFIG_BOARD_K230_CANMV_YAHBOOM),y)
 LVGL_CONFIG_HEADERS += $(LVGL_BINDING_DIR)/yb_config/lv_conf_yb.h
@@ -376,6 +384,8 @@ CANMV_SRC_C += $(LVGL_SRC_C)
 # LVGL_SRC_C entries are relative to $(TOP), as required by the object rules.
 LVGL_OBJ = $(addprefix $(BUILD)/,$(LVGL_SRC_C:.c=.o))
 $(LVGL_OBJ): $(LVGL_CONFIG_HEADERS)
+# Keep source and same-directory header names in diagnostics, not their paths.
+$(LVGL_OBJ): private CFLAGS += -fmacro-prefix-map=$(dir $<)=
 CLEAN_EXTRA += $(LVGL_PP) $(LVGL_MPY)
 
 # cpp source files
@@ -418,6 +428,7 @@ endif
 OBJ = $(PY_O)
 OBJ += $(addprefix $(BUILD)/, $(CANMV_SRC_C:.c=.o))
 OBJ += $(addprefix $(BUILD)/, $(CANMV_SRC_CXX:.cpp=.o))
+$(OBJ): Makefile
 
 # List of sources for qstr extraction
 SRC_QSTR += $(CANMV_SRC_C) $(CANMV_SRC_CXX)

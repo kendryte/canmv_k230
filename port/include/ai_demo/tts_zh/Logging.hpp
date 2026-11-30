@@ -1,6 +1,8 @@
 #ifndef LIMONP_LOGGING_HPP
 #define LIMONP_LOGGING_HPP
 
+#include "../log_filename.h"
+
 #include <sstream>
 #include <iostream>
 #include <cassert>
@@ -14,7 +16,7 @@
 #error "XCHECK has been defined already"
 #endif // XCHECK
 
-#define XLOG(level) limonp::Logger(limonp::LL_##level, __FILE__, __LINE__).Stream() 
+#define XLOG(level) limonp::Logger(limonp::LL_##level, CANMV_LOG_FILE_NAME, __LINE__).Stream()
 #define XCHECK(exp) if(!(exp)) XLOG(FATAL) << "exp: ["#exp << "] false. "
 
 namespace limonp {

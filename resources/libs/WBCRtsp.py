@@ -94,6 +94,9 @@ class RtspServer:
             return -1
 
         # print("frame_info width:%d,height:%d,pyaddr:0x%x_0x%x" % (frame_info.v_frame.width, frame_info.v_frame.height, frame_info.v_frame.phys_addr[0], frame_info.v_frame.phys_addr[1]))
+        # Capture time in us, stamped by the VO driver. All packets of one
+        # access unit share it.
+        timestamp = frame_info.v_frame.pts
         #encode frame
         ret = self.encoder.SendFrame(frame_info, timeout=-1)
         if ret != 0:
@@ -105,7 +108,7 @@ class RtspServer:
             return -1
 
         for pack_idx in range(0, streamData.pack_cnt):
-            self.rtspserver.rtspserver_sendvideodata_byphyaddr(self.session_name,streamData.phy_addr[pack_idx], streamData.data_size[pack_idx],1000)
+            self.rtspserver.rtspserver_sendvideodata_byphyaddr(self.session_name,streamData.phy_addr[pack_idx], streamData.data_size[pack_idx],timestamp)
 
         self.encoder.ReleaseStream(streamData) # 释放一帧码流
         return 0

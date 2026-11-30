@@ -137,9 +137,10 @@ class RtspServer:
                 # 获取一帧码流
                 self.encoder.GetStream(streamData)
                 # 推流
+                # The fourth argument is the frame timestamp, not a timeout.
                 for pack_idx in range(0, streamData.pack_cnt):
                     stream_data = bytes(uctypes.bytearray_at(streamData.data[pack_idx], streamData.data_size[pack_idx]))
-                    self.rtspserver.rtspserver_sendvideodata(self.session_name,stream_data, streamData.data_size[pack_idx],1000)
+                    self.rtspserver.rtspserver_sendvideodata(self.session_name,stream_data, streamData.data_size[pack_idx],streamData.pts[pack_idx])
                     #print("stream size: ", streamData.data_size[pack_idx], "stream type: ", streamData.stream_type[pack_idx])
                 # 释放一帧码流
                 self.encoder.ReleaseStream(streamData)

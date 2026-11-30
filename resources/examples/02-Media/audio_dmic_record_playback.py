@@ -8,6 +8,11 @@
 #   PDM_CLK -> GPIO26 (output), PDM data -> GPIO28 (PDM_IN1, input)
 #   Mic L/R pin tied HIGH -> data appears on the right lane of channel group 1.
 #
+# Boards whose TF card shares GPIO26~31 with the PDM pins (e.g. K230D
+# LushanPi Lite) are detected at startup and rejected with an error: GPIO26
+# is the only PDM clock pin and doubles as the TF CLK line there, so
+# recording would break SD card access (and the WAV is saved on the SD card).
+#
 # Note: You will need an SD card to run this example.
 
 import os, time, sys
@@ -134,10 +139,21 @@ def print_exc(e):
 
 
 def init_pdm_io():
+    # Returns False on boards whose TF card shares GPIO26~31 with the PDM
+    # pins (e.g. K230D LushanPi Lite): GPIO26 is the only PDM clock pin and
+    # doubles as the TF CLK line there, so recording would break SD access
+    # (the WAV is saved on the SD card) — not supported, bail out early.
     fpioa = FPIOA()
+    if (fpioa.get_pin_func(26) == FPIOA.MMC1_CLK or
+            fpioa.get_pin_func(27) == FPIOA.MMC1_CMD):
+        print("[io] ERROR: TF card shares GPIO26/27 with PDM on this board")
+        print("[io]        (e.g. K230D LushanPi Lite); recording would break")
+        print("[io]        SD card access — this example is not supported here.")
+        return False
     fpioa.set_function(PDM_CLK_PIN, FPIOA.PDM_CLK, oe=0x1, ie=0x0)
     fpioa.set_function(PDM_DATA_PIN, FPIOA.PDM_IN1, oe=0x0, ie=0x1)
     print("[io] PDM_CLK=GPIO%d PDM_DATA=GPIO%d(PDM_IN1)" % (PDM_CLK_PIN, PDM_DATA_PIN))
+    return True
 
 
 def enable_pa():
@@ -285,7 +301,8 @@ def record():
     p, stream = None, None
     try:
         print("\n[1] === Record %ds from DMIC ===" % RECORD_SECONDS)
-        init_pdm_io()
+        if not init_pdm_io():
+            return None
         p = PyAudio()
         stream, group_count = open_dmic(p)
         group = CAPTURE_GROUP if CAPTURE_GROUP < group_count else 0

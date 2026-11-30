@@ -3,6 +3,11 @@
 # Note: You will need an SD card to run this example.
 #
 # Records audio from multiple channels and saves each to separate wav files
+#
+# Board note: PDM_CLK can only be routed to pin 26. On boards whose TF card
+# uses MMC1 on pins 26-31 (e.g. K230D LushanPi Lite), pins 26/27 are the SD
+# card CLK/CMD lines — recording would break SD card access, so this example
+# detects that case at startup and exits with an error instead of recording.
 
 import os
 from media.media import *   #导入media模块，用于初始化vb buffer
@@ -31,13 +36,22 @@ def init_audio_pdm_io():
     - 引脚35：PDM数据1线(IIS_D_OUT0_PDM_IN1)，配置为输入模式
     - 引脚36：PDM数据2线(IIS_D_IN1_PDM_IN2)，配置为输入模式
     - 引脚34：PDM数据3线(IIS_D_IN0_PDM_IN3)，配置为输入模式
+
+    返回值：False 表示引脚26/27当前为SD卡(MMC1)功能（如K230D庐山派Lite，
+    TF卡与PDM共用引脚），录音会破坏SD卡访问，本示例不支持该板型。
     """
     fpioa = FPIOA()
+    if (fpioa.get_pin_func(26) == FPIOA.MMC1_CLK or
+            fpioa.get_pin_func(27) == FPIOA.MMC1_CMD):
+        print("错误: 本板引脚26/27当前为SD卡(MMC1)功能（如K230D庐山派Lite，")
+        print("      TF卡与PDM共用引脚），录音会破坏SD卡访问，本示例不支持该板型，退出。")
+        return False
     fpioa.set_function(26, FPIOA.PDM_CLK,oe=0x1,ie=0x0)   #pdm clk
     fpioa.set_function(27, FPIOA.PDM_IN0,oe=0x0,ie=0x1)  #pdm data0
     fpioa.set_function(35, FPIOA.IIS_D_OUT0_PDM_IN1,oe=0x0,ie=0x1)  #pdm data1
     fpioa.set_function(36, FPIOA.IIS_D_IN1_PDM_IN2,oe=0x0,ie=0x1)  #pdm data2
     fpioa.set_function(34, FPIOA.IIS_D_IN0_PDM_IN3,oe=0x0,ie=0x1)  #pdm data3
+    return True
 
 def record_audio_pdm(base_filename, duration, num_channels):
     CHUNK = 44100//25  #设置音频chunk值
@@ -45,7 +59,8 @@ def record_audio_pdm(base_filename, duration, num_channels):
     RATE = 44100           #设置采样率
     pdm_chn_cnt = num_channels // 2
 
-    init_audio_pdm_io()  #初始化pdm音频io口
+    if not init_audio_pdm_io():  #初始化pdm音频io口（TF卡共脚的板型报错退出）
+        return
 
     p = None
     stream = None

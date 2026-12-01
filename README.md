@@ -36,4 +36,4 @@ linux下直接使用dd命令进行烧录，windows下使用烧录工具进行烧
 
 网址:[www.kendryte.com](https://www.kendryte.com/)
 
-商务垂询:[salesAI@canaan-creative.com](salesAI@canaan-creative.com)
+商务垂询：[联系我们](https://www.kendryte.com/#menu-contact)

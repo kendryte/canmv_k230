@@ -7,7 +7,7 @@ import sys
 from urllib.parse import urljoin
 
 # Configuration
-VERSION_URL = "https://kendryte-download.canaan-creative.com/developer/tools/canmv_ide_k230/canmv_ide_resources/version.txt"
+VERSION_URL = "https://download.kendryte.com/developer/tools/canmv_ide_k230/canmv_ide_resources/version.txt"
 
 SOURCE_DIRS = [
     "01-Micropython-Basics",

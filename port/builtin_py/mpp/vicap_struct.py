@@ -30,9 +30,17 @@ VICAP_MIPI_ANY = const(0)
 VICAP_MIPI_2LANE = const(1)
 VICAP_MIPI_4LANE = const(2)
 
+# Match k_vicap_mipi_phy_freq in k_vicap_comm.h.
+# 800M is the legacy table (hsfreqrange 0x14, about 300 Mbps) and cannot lock 891 Mbps.
+# 891M uses the 850 Mbps bin (hsfreqrange 0x19).
+# 1500M covers 1460.625–1640.625 Mbps (hsfreqrange 0x3d); 1485 Mbps lands here.
+# 1800M covers 1698.125–1903.125 Mbps (hsfreqrange 0x0e); 1782 Mbps lands here.
 VICAP_MIPI_PHY_800M = const(1)
-VICAP_MIPI_PHY_1200M = const(2)
-VICAP_MIPI_PHY_1600M = const(3)
+VICAP_MIPI_PHY_891M = const(2)
+VICAP_MIPI_PHY_1200M = const(3)
+VICAP_MIPI_PHY_1500M = const(4)
+VICAP_MIPI_PHY_1600M = const(5)
+VICAP_MIPI_PHY_1800M = const(6)
 
 VICAP_CSI_DATA_TYPE_RAW8 = const(0x2A)
 VICAP_CSI_DATA_TYPE_RAW10 = const(0x2B)

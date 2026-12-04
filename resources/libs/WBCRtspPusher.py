@@ -114,7 +114,8 @@ class RtspPusher:
         if not self.start_stream:
             print("RTSP pusher is not started.")
             return -1
-
+        # timestamp maximum value limit
+        timestamp = frame_info.v_frame.pts & 0xFFFFFFFF
         ret = self.encoder.SendFrame(frame_info, timeout=-1)
         if ret != 0:
             print("[ENC] SendFrame fail:", ret)
@@ -169,7 +170,6 @@ class RtspPusher:
                 if not self.pusher_opened:
                     continue
 
-                timestamp = (streamData.pts[pack_idx])
                 data = bytes(uctypes.bytearray_at(data_addr,data_size))
                 ret = (self.rtsppusher.rtsppusher_pushvideodata(data, len(data), 1 if is_idr else 0, timestamp))
                 if ret != 0:

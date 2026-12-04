@@ -50,7 +50,7 @@ class PipeLine:
         self._sensor_reset = False
 
     # PipeLine初始化函数
-    def create(self,sensor=None,sensor_id=None,hmirror=None,vflip=None,fps=60,to_ide=True,crop_vertical=False):
+    def create(self,sensor=None,sensor_id=None,hmirror=None,vflip=None,fps=60,to_ide=True,crop_vertical=False,display_flag=0):
         """Initialize capture, display, OSD storage and video binding.
 
         Args:
@@ -152,7 +152,7 @@ class PipeLine:
                 self.osd_img = image.Image(self.display_size[0], self.display_size[1], image.ARGB8888)
 
                 sensor_bind_info = self.sensor.bind_info(x = 0, y = 0, chn = CAM_CHN_ID_0)
-                Display.bind_layer(**sensor_bind_info, layer = Display.LAYER_VIDEO0)
+                Display.bind_layer(**sensor_bind_info, layer = Display.LAYER_VIDEO0, flag = display_flag)
                 self._video_bound = True
 
                 # 启动sensor

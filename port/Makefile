@@ -220,10 +220,15 @@ endif
 CANMV_SRC_C += $(wildcard drivers/*.c)
 # modules
 OPTIONAL_MODULE_SRCS := \
+	modules/modota.c \
 	modules/moduart_periodic_tx.c \
 	modules/modwebrtc.c
 
 CANMV_SRC_C += $(filter-out $(OPTIONAL_MODULE_SRCS),$(wildcard modules/*.c))
+
+ifeq ($(CONFIG_ENABLE_OTA),y)
+CANMV_SRC_C += modules/modota.c
+endif
 
 ifeq ($(CONFIG_ENABLE_MODULE_UART_PERIODIC_TX),y)
 CANMV_SRC_C += modules/moduart_periodic_tx.c
@@ -257,9 +262,11 @@ ifeq ($(ENABLE_OPEN_KWS_EN),y)
 CANMV_SRC_C += $(wildcard 3rd-party/open_kws_en/*.c)
 endif
 
-# Toggling either kws module leaves its module / qstr entries in the generated
-# headers, so drop them once per toggle and let the next build regenerate them.
-OPEN_KWS_STAMP := $(BUILD)/.open_kws_$(ENABLE_OPEN_KWS)_$(ENABLE_OPEN_KWS_EN)
+# Toggling either kws module or OTA leaves its module / qstr entries in the
+# generated headers, so drop them once per toggle and let the next build
+# regenerate them.
+ENABLE_OTA := $(if $(filter y,$(CONFIG_ENABLE_OTA)),y,n)
+OPEN_KWS_STAMP := $(BUILD)/.open_kws_$(ENABLE_OPEN_KWS)_$(ENABLE_OPEN_KWS_EN)_ota_$(ENABLE_OTA)
 ifeq ($(wildcard $(OPEN_KWS_STAMP)),)
 $(shell rm -rf $(BUILD)/genhdr $(BUILD)/frozen_content.c $(BUILD)/.open_kws_*; mkdir -p $(BUILD); touch $(OPEN_KWS_STAMP))
 endif

@@ -59,6 +59,9 @@
 #include "genhdr/mpversion.h"
 
 #include "ide_dbg.h"
+#ifdef CONFIG_ENABLE_OTA
+#include "k230_ota.h"
+#endif
 #include "multimedia_wrap.h"
 #include "mpp_vb_mgmt.h"
 #include "drivers/drv_canmv_misc_dev.h"
@@ -197,10 +200,25 @@ void stderr_print_strn(void *env, const char *str, size_t len) {
 
 const mp_print_t mp_stderr_print = {NULL, stderr_print_strn};
 
+// Set by handle_uncaught_exception(): the last uncaught exception interrupted
+// the script (KeyboardInterrupt, or the IDE's stop/soft-reset exception)
+// rather than being raised by it. The OTA trial checkpoint uses it to tell an
+// interrupted boot.py from a failed one.
+static const char *last_exc_interrupt; // NULL, or why the script was interrupted
+
 // If exc is SystemExit, return value where FORCED_EXIT bit set,
 // and lower 8 bits are SystemExit value. For all other exceptions,
 // return 1.
 STATIC int handle_uncaught_exception(mp_obj_base_t *exc) {
+    last_exc_interrupt = NULL;
+    if (mp_obj_is_subclass_fast(MP_OBJ_FROM_PTR(exc->type), MP_OBJ_FROM_PTR(&mp_type_KeyboardInterrupt))) {
+        last_exc_interrupt = "interrupted by Ctrl-C";
+    }
+    #if CONFIG_CANMV_IDE_SUPPORT
+    if (exc == (mp_obj_base_t *)&MP_STATE_PORT(ide_exception)) {
+        last_exc_interrupt = "interrupted by the IDE";
+    }
+    #endif
     // check for SystemExit
     if (mp_obj_is_subclass_fast(MP_OBJ_FROM_PTR(exc->type), MP_OBJ_FROM_PTR(&mp_type_SystemExit))) {
         // None is an exit value of 0; an int is its value; anything else is 1
@@ -356,11 +374,111 @@ STATIC void run_ide_script_once(void) {
 }
 
 ///////////////////////////////////////////////////////////////////////////////
+// OTA v2 boot hooks
+///////////////////////////////////////////////////////////////////////////////
+
+// Finish or revert interrupted OTA filesystem-overlay transactions before any
+// script opens files on /sdcard, /data or /bin. Cheap when there is nothing to do.
+STATIC void canmv_ota_fs_recover(void) {
+    #ifdef CONFIG_ENABLE_OTA
+    k230_ota_err_t err = k230_ota_fs_recover();
+    if (err != K230_OTA_OK && err != K230_OTA_ERR_UNSUPPORTED) {
+        printf("[ota] fs_recover failed: %s (%d)\n", k230_ota_err_str(err), err);
+    }
+    #endif
+}
+
+// What happened to /sdcard/boot.py in one pass of main_ (boot or soft reset)
+typedef enum {
+    OTA_BOOTPY_OK,       // ran to completion (SystemExit(0) included)
+    OTA_BOOTPY_MISSING,  // there is no boot.py
+    OTA_BOOTPY_FAILED,   // raised, or exists but could not be loaded
+    OTA_BOOTPY_SKIPPED,  // exists but did not run to completion: IDE, Ctrl-C, ...
+} ota_bootpy_t;
+
+// Runs once per pass, after the boot.py stage and before main.py, the REPL or
+// IDE scripts. With CONFIG_OTA_AUTO_CONFIRM a trial boot (A/B TRIAL or
+// FS_TRIAL_BOOT) is confirmed when boot.py ran to completion or does not
+// exist; otherwise the application must call ota.confirm() before the trial
+// deadline. Rules across passes of the same process:
+//  - at most one confirm attempt;
+//  - a boot.py failure is sticky: no later pass auto-confirms;
+//  - a skipped boot.py defers the decision: a later pass that runs boot.py to
+//    completion (e.g. after Ctrl-C, REPL, Ctrl-D) still confirms, but one that
+//    skips it again, or finds it deleted, does not.
+STATIC void canmv_ota_boot_checkpoint(ota_bootpy_t bootpy, const char *skip_reason) {
+    #if defined(CONFIG_ENABLE_OTA) && defined(CONFIG_OTA_AUTO_CONFIRM)
+    static bool done;
+    static bool boot_failed;
+    static bool bootpy_skipped;
+    static bool skip_reported;
+    k230_ota_info_t info;
+
+    if (bootpy == OTA_BOOTPY_FAILED) {
+        boot_failed = true;
+    } else if (bootpy == OTA_BOOTPY_SKIPPED) {
+        bootpy_skipped = true;
+    }
+    if (done || k230_ota_get_info(&info) != K230_OTA_OK) {
+        return;
+    }
+    char slot = (info.booted_slot & 1) ? 'B' : 'A';
+    // FS_TRIAL_BOOT, not FS_TRIAL: an FS-only update applied during this boot
+    // (e.g. by boot.py) is armed in metadata but its trial is the next boot.
+    bool in_trial = (info.slots[info.booted_slot & 1].state == K230_OTA_SLOT_TRIAL) ||
+                    ((info.fs_flags & K230_OTA_INFO_FLAG_FS_TRIAL_BOOT) != 0);
+    if (!in_trial) {
+        done = true;
+        return;
+    }
+    if (boot_failed) {
+        printf("[ota] boot.py failed: trial boot of slot %c left unconfirmed (ota.confirm() or rollback)\n", slot);
+        done = true; // report once; only an explicit ota.confirm() can confirm it now
+        return;
+    }
+    if (bootpy == OTA_BOOTPY_SKIPPED || (bootpy == OTA_BOOTPY_MISSING && bootpy_skipped)) {
+        if (!skip_reported) {
+            skip_reported = true;
+            printf("[ota] trial boot of slot %c not auto-confirmed: boot.py was skipped (%s); "
+                   "run ota.confirm() before the trial deadline, or the board resets and the "
+                   "update rolls back after its last try\n",
+                   slot, skip_reason ? skip_reason : "deleted after an earlier skip");
+        }
+        return; // not done: a later pass that runs boot.py to completion confirms
+    }
+    MP_THREAD_GIL_EXIT(); // boot.py may have started threads; finalizing may delete backups
+    k230_ota_err_t err = k230_ota_confirm_boot();
+    MP_THREAD_GIL_ENTER();
+    // One attempt per process. A refusal (e.g. an overlay journal of this slot
+    // that recovery could not resolve) must not be retried by a later soft
+    // reset that skips boot.py: only an explicit ota.confirm() can settle it.
+    done = true;
+    if (err == K230_OTA_OK) {
+        printf("[ota] auto-confirm trial boot of slot %c: %s\n", slot, k230_ota_err_str(err));
+    } else {
+        printf("[ota] auto-confirm trial boot of slot %c FAILED: %s (%d); the trial stays unconfirmed "
+               "and rolls back at its deadline unless ota.confirm() succeeds\n",
+               slot, k230_ota_err_str(err), (int)err);
+    }
+    #else
+    (void)bootpy;
+    (void)skip_reason;
+    #endif
+}
+
+///////////////////////////////////////////////////////////////////////////////
 // Entry point
 ///////////////////////////////////////////////////////////////////////////////
 
 int main(int argc, char **argv) {
     printf("CanMV K230 start in %ld us\n", mp_hal_ticks_us());
+
+    // Once per process, before anything can touch overlay files: boot.py/main.py,
+    // and the IDE thread started below, which serves file create/write/rename/
+    // delete commands on its own. Needs only /dev/ota and the mounted
+    // filesystems (no UART, no MicroPython state); main_ captures the stack
+    // top later, after this has returned.
+    canmv_ota_fs_recover();
 
     mp_hal_uart_init(CONFIG_CANMV_REPL_UART_ID);
 
@@ -409,6 +527,7 @@ MP_NOINLINE int main_(int argc, char **argv) {
 
     // Define a reasonable stack limit to detect stack overflow.
     mp_uint_t stack_limit = CONFIG_RTSMART_LWP_APP_STACK_SIZE - 1024; //128 * 1024 * (sizeof(void *) / 4);
+
 soft_reset:
     // Reset system exit flag on soft reset
     system_set_exiting_flag(false);
@@ -490,8 +609,15 @@ soft_reset:
     // attaches later while a script runs, the attach path soft-resets and
     // ide_dbg_auto_exec_allowed() then keeps boot.py/main.py idle until hard reboot.
     bool ide_connected = ide_dbg_is_connected();
+    bool repl_interrupted = repl_interrupt_load();
+    bool auto_exec_allowed = ide_dbg_auto_exec_allowed();
+    // OTA trial-boot checkpoint: runs once per pass, after the boot.py stage
+    // (before main.py, the REPL and IDE scripts)
+    ota_bootpy_t ota_bootpy = OTA_BOOTPY_MISSING;
+    const char *ota_skip_reason = NULL;
+    bool ota_checked = false;
 
-    if (!repl_interrupt_load() && !ide_connected && ide_dbg_auto_exec_allowed()) {
+    if (!repl_interrupted && !ide_connected && auto_exec_allowed) {
         FILE*      script_file = NULL;
         const int* stage_ptr   = NULL;
         char*      script_str  = NULL;
@@ -513,10 +639,22 @@ soft_reset:
 
         // Process both boot.py and main/fallback scripts
         for (size_t i = 0; i < sizeof(scripts_to_run) / sizeof(scripts_to_run[0]); i++) {
-            if (ide_dbg_is_connected() || ide_dbg_has_script() || 0x00 != access(scripts_to_run[i], F_OK)) {
+            if (i == 1 && !ota_checked) {
+                ota_checked = true;
+                canmv_ota_boot_checkpoint(ota_bootpy, ota_skip_reason);
+            }
+            if (0x00 != access(scripts_to_run[i], F_OK)) {
+                continue; // a missing boot.py leaves OTA_BOOTPY_MISSING
+            }
+            if (ide_dbg_is_connected() || ide_dbg_has_script()) {
+                if (i == 0) {
+                    ota_bootpy = OTA_BOOTPY_SKIPPED;
+                    ota_skip_reason = ide_dbg_is_connected() ? "IDE attached" : "IDE script pending";
+                }
                 continue;
             }
 
+            bool script_ran = false;
             script_file = fopen(scripts_to_run[i], "r");
             if (script_file != NULL) {
                 stage_ptr = scripts_stage[i];
@@ -538,13 +676,22 @@ soft_reset:
                                 int stage = stage_ptr[0];
                                 canmv_misc_dev_ioctl(MISC_DEV_CMD_SET_AUTO_EXEC_PY_STAGE, &stage);
 
-                                do_str(script_str);
+                                int script_ret = do_str(script_str);
+                                script_ran = true;
+                                if (i == 0) {
+                                    if (script_ret == 0 || script_ret == FORCED_EXIT) {
+                                        ota_bootpy = OTA_BOOTPY_OK; // SystemExit(0) is fine
+                                    } else if (!(script_ret & FORCED_EXIT) && last_exc_interrupt) {
+                                        ota_bootpy = OTA_BOOTPY_SKIPPED; // stopped, not failed
+                                        ota_skip_reason = last_exc_interrupt;
+                                    } else {
+                                        ota_bootpy = OTA_BOOTPY_FAILED; // raised, or SystemExit(!= 0)
+                                    }
+                                }
 
                                 ide_dbg_on_script_end();
                                 stage = stage_ptr[1];
                                 canmv_misc_dev_ioctl(MISC_DEV_CMD_SET_AUTO_EXEC_PY_STAGE, &stage);
-                            } else {
-                                printf("read auto boot script failed\n");
                             }
                             free(script_str);
                         }
@@ -555,11 +702,33 @@ soft_reset:
             if (script_file != NULL) {
                 fclose(script_file);
             }
+            if (!script_ran) {
+                // It exists (access() above) but could not be opened, sized,
+                // allocated or read: not the same as a missing boot.py, so an
+                // OTA trial boot is not auto-confirmed on it.
+                printf("read auto boot script %s failed\n", scripts_to_run[i]);
+                if (i == 0) {
+                    ota_bootpy = OTA_BOOTPY_FAILED;
+                }
+            }
         }
 
         if (repl_interrupt_load() && !ide_dbg_has_script()) {
             goto main_thread_exit;
         }
+    }
+
+    // Auto-exec did not run in this pass (the loop above always reaches the
+    // checkpoint): boot.py, if it exists, was skipped
+    if (!ota_checked) {
+        ota_checked = true;
+        if (access(SDCARD_MOUNT "/boot.py", F_OK) == 0) {
+            ota_bootpy = OTA_BOOTPY_SKIPPED;
+            ota_skip_reason = repl_interrupted ? "Ctrl-C stopped the previous scripts"
+                            : ide_connected ? "IDE attached"
+                            : "auto-run is off after an IDE session";
+        }
+        canmv_ota_boot_checkpoint(ota_bootpy, ota_skip_reason);
     }
 
     for (;;) {

@@ -37,7 +37,6 @@ import nncase_runtime as nn
 import time, os
 import aidemo
 import gc
-import uctypes
 
 # 自定义YOLOv8检测类
 class ObjectDetectionApp(AIBase):
@@ -219,11 +218,9 @@ def ai_and_save_mp4():
             yuv420sp_img = None
             frame_info = k_video_frame_info()
             # MP4相关参数
-            idr_index = 0
-            video_start_timestamp = 0
-            get_first_I_frame = False
+            video_start_timestamp = None
+            have_header = False
             frame_data = k_mp4_frame_data_s()
-            save_idr = bytearray(mp4_size[0] * mp4_size[1] * 3 // 4)
             # mp4 muxer init
             mp4_handle = mp4_muxer_init(file_name, True)
             mp4_video_track_handle = mp4_muxer_create_video_track(mp4_handle, mp4_size[0], mp4_size[1], video_payload_type)
@@ -260,55 +257,34 @@ def ai_and_save_mp4():
                     print("encoder get stream failed")
                     continue
 
-                # Retrieve first IDR frame and write to MP4 file. Note: The first frame must be an IDR frame.
-                if not get_first_I_frame:
-                    for pack_idx in range(0, streamData.pack_cnt):
-                        stream_type = streamData.stream_type[pack_idx]
-                        streamData.pts[pack_idx] = time.ticks_us() # 使用系统时间戳
-                        if stream_type == encoder.STREAM_TYPE_I:
-                            get_first_I_frame = True
-                            video_start_timestamp = streamData.pts[pack_idx]
-                            save_idr[idr_index:idr_index+streamData.data_size[pack_idx]] = uctypes.bytearray_at(streamData.data[pack_idx], streamData.data_size[pack_idx])
-                            idr_index += streamData.data_size[pack_idx]
-
-                            frame_data.codec_id = video_payload_type
-                            frame_data.data = uctypes.addressof(save_idr)
-                            frame_data.data_length = idr_index
-                            frame_data.time_stamp = streamData.pts[pack_idx] - video_start_timestamp
-
-                            ret = kd_mp4_write_frame(mp4_handle, mp4_video_track_handle, frame_data)
-                            if ret:
-                                raise OSError("kd_mp4_write_frame failed.")
-
-                            break
-
-                        elif stream_type == encoder.STREAM_TYPE_HEADER:
-                            save_idr[idr_index:idr_index+streamData.data_size[pack_idx]] = uctypes.bytearray_at(streamData.data[pack_idx], streamData.data_size[pack_idx])
-                            idr_index += streamData.data_size[pack_idx]
-                            continue
-                        else:
-                            continue
-
-                    encoder.ReleaseStream(streamData)
-                    continue
-
-
-                # Write video stream to MP4 file （not first idr frame）
+                # Submit parameter sets separately so the muxer writes the first IDR as a sample.
                 for pack_idx in range(0, streamData.pack_cnt):
-                    streamData.pts[pack_idx] = time.ticks_us() # 使用系统时间戳
+                    stream_type = streamData.stream_type[pack_idx]
+                    is_header = stream_type == encoder.STREAM_TYPE_HEADER
+                    timestamp = 0
+                    if not is_header:
+                        pts = time.ticks_us()
+                        if video_start_timestamp is None:
+                            if not have_header or stream_type != encoder.STREAM_TYPE_I:
+                                continue
+                            video_start_timestamp = pts
+                        timestamp = time.ticks_diff(pts, video_start_timestamp)
+
                     frame_data.codec_id = video_payload_type
                     frame_data.data = streamData.data[pack_idx]
                     frame_data.data_length = streamData.data_size[pack_idx]
-                    frame_data.time_stamp = streamData.pts[pack_idx] - video_start_timestamp
+                    frame_data.time_stamp = timestamp
 
-                    #print("video size: ", streamData.data_size[pack_idx], "video type: ", streamData.stream_type[pack_idx],"video timestamp:",frame_data.time_stamp)
                     ret = kd_mp4_write_frame(mp4_handle, mp4_video_track_handle, frame_data)
                     if ret:
                         raise OSError("kd_mp4_write_frame failed.")
+                    if is_header:
+                        have_header = True
+                    else:
+                        frame_count += 1
 
                 encoder.ReleaseStream(streamData) # 释放一帧码流
 
-                frame_count += 1
                 if frame_count >= 100:
                     break
 

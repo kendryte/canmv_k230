@@ -1,6 +1,5 @@
 import time
 import os
-import sys
 
 from media.sensor import *
 from media.display import *
@@ -59,14 +58,19 @@ elif DISPLAY_MODE == "HDMI":
     Display.init(Display.LT9611, width=DISPLAY_WIDTH, height=DISPLAY_HEIGHT, to_ide=True)
 
 
-def start_sensor(mode):
+def start_sensor(mode=None):
     sensor.reset()
     sensor.set_framesize(width=DISPLAY_WIDTH, height=DISPLAY_HEIGHT, chn=CAM_CHN_ID_0)
     sensor.set_pixformat(Sensor.RGB888, chn=CAM_CHN_ID_0)
-    sensor.ircut_apply(mode)
+    if mode is not None:
+        sensor.ircut_apply(mode)
     sensor.run()
-    applied = sensor.ircut_apply()
-    print("ircut mode:", MODE_NAME.get(applied, applied))
+    if mode is not None:
+        applied = sensor.ircut_apply()
+        if applied != mode:
+            raise RuntimeError("IR-cut mode did not change to " + MODE_NAME[mode])
+        print("ircut mode:", MODE_NAME[applied])
+        return applied
 
 
 def mode_for_suggest(suggest):
@@ -80,14 +84,16 @@ def mode_for_suggest(suggest):
 try:
     sensor = Sensor(id=sensor_id)
     MediaManager.init()
-    start_sensor(Sensor.IRCUT_COLOR)
+    current_mode = start_sensor()
 
     caps = sensor.ircut_caps()
     print("ircut caps:", caps)
     ircut_supported = bool(caps.get("is_support"))
-    if not ircut_supported:
-        print("this sensor has no IR-cut, preview only")
+    if ircut_supported:
+        sensor.stop()
+        current_mode = start_sensor(Sensor.IRCUT_COLOR)
 
+    preview_ready = False
     same_suggest = Sensor.IR_SWITCH_NONE
     same_count = 0
     next_check_ms = time.ticks_add(time.ticks_ms(), SETTLE_MS)
@@ -96,9 +102,12 @@ try:
         os.exitpoint()
 
         img = sensor.snapshot(chn=CAM_CHN_ID_0)
-        mode = sensor.ircut_apply()
-        img.draw_string(8, 8, "IR-Cut " + MODE_NAME.get(mode, str(mode)), color=(255, 255, 0))
+        if ircut_supported:
+            img.draw_string(8, 8, "IR-Cut " + MODE_NAME[current_mode], color=(255, 255, 0))
         Display.show_image(img)
+        if not preview_ready:
+            print("Camera ready: IR-cut", MODE_NAME[current_mode] if ircut_supported else "unsupported, preview only")
+            preview_ready = True
 
         if not ircut_supported:
             continue
@@ -124,17 +133,13 @@ try:
         new_mode = mode_for_suggest(suggest)
         print("switch ircut to", MODE_NAME[new_mode])
         sensor.stop()
-        start_sensor(new_mode)
+        current_mode = start_sensor(new_mode)
         same_suggest = Sensor.IR_SWITCH_NONE
         same_count = 0
         next_check_ms = time.ticks_add(time.ticks_ms(), SETTLE_MS)
 
 except KeyboardInterrupt as e:
     print("user stop: ", e)
-except BaseException as e:
-    sys.print_exception(e)
-    raise
-
 finally:
     if isinstance(sensor, Sensor):
         try:

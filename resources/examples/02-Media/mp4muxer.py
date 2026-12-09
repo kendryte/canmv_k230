@@ -9,7 +9,6 @@ from mpp.mp4_format_struct import *
 from media.vencoder import *
 from media.sensor import *
 from media.media import *
-import uctypes
 import time
 import os
 
@@ -59,8 +58,6 @@ def vi_bind_venc_mp4_test(file_name, width=1280, height=720,
     width = ALIGN_UP(width, 16)
 
     frame_data = k_mp4_frame_data_s()
-    save_idr = bytearray(width * height * 3 // 4)
-    idr_index = 0
 
     # mp4 muxer init
     mp4_handle = mp4_muxer_init(file_name, fmp4_flag)
@@ -109,8 +106,8 @@ def vi_bind_venc_mp4_test(file_name, width=1280, height=720,
     frame_count = 0
     print("save stream to file: ", file_name)
 
-    video_start_timestamp = 0
-    get_first_I_frame = False
+    video_start_timestamp = None
+    have_header = False
 
     try:
         while True:
@@ -119,49 +116,31 @@ def vi_bind_venc_mp4_test(file_name, width=1280, height=720,
             if ret != 0:
                 continue
 
-            # Retrieve first IDR frame and write to MP4 file. Note: The first frame must be an IDR frame.
-            if not get_first_I_frame:
-                for pack_idx in range(0, streamData.pack_cnt):
-                    stream_type = streamData.stream_type[pack_idx]
-                    if stream_type == encoder.STREAM_TYPE_I:
-                        get_first_I_frame = True
-                        video_start_timestamp = streamData.pts[pack_idx]
-                        save_idr[idr_index:idr_index+streamData.data_size[pack_idx]] = uctypes.bytearray_at(streamData.data[pack_idx], streamData.data_size[pack_idx])
-                        idr_index += streamData.data_size[pack_idx]
-
-                        frame_data.codec_id = video_payload_type
-                        frame_data.data = uctypes.addressof(save_idr)
-                        frame_data.data_length = idr_index
-                        frame_data.time_stamp = streamData.pts[pack_idx] - video_start_timestamp
-
-                        ret = kd_mp4_write_frame(mp4_handle, mp4_video_track_handle, frame_data)
-                        if ret:
-                            raise OSError("kd_mp4_write_frame failed.")
-
-                        break
-
-                    elif stream_type == encoder.STREAM_TYPE_HEADER:
-                        save_idr[idr_index:idr_index+streamData.data_size[pack_idx]] = uctypes.bytearray_at(streamData.data[pack_idx], streamData.data_size[pack_idx])
-                        idr_index += streamData.data_size[pack_idx]
-                        continue
-                    else:
-                        continue
-
-                encoder.ReleaseStream(streamData)
-                continue
-
-            # Write video stream to MP4 file （not first idr frame）
+            # Submit parameter sets separately so the muxer writes the first IDR as a sample.
             for pack_idx in range(0, streamData.pack_cnt):
+                stream_type = streamData.stream_type[pack_idx]
+                is_header = stream_type == encoder.STREAM_TYPE_HEADER
+                timestamp = 0
+                if not is_header:
+                    pts = streamData.pts[pack_idx]
+                    if video_start_timestamp is None:
+                        if not have_header or stream_type != encoder.STREAM_TYPE_I:
+                            continue
+                        video_start_timestamp = pts
+                    timestamp = pts - video_start_timestamp
+
                 frame_data.codec_id = video_payload_type
                 frame_data.data = streamData.data[pack_idx]
                 frame_data.data_length = streamData.data_size[pack_idx]
-                frame_data.time_stamp = streamData.pts[pack_idx] - video_start_timestamp
+                frame_data.time_stamp = timestamp
 
-                #print("video size: ", streamData.data_size[pack_idx], "video type: ", streamData.stream_type[pack_idx],"video timestamp:",frame_data.time_stamp)
                 ret = kd_mp4_write_frame(mp4_handle, mp4_video_track_handle, frame_data)
                 if ret:
                     raise OSError("kd_mp4_write_frame failed.")
-                frame_count += 1
+                if is_header:
+                    have_header = True
+                else:
+                    frame_count += 1
 
             encoder.ReleaseStream(streamData) # 释放一帧码流
 

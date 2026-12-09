@@ -46,11 +46,13 @@ KdRtspPusher * RtspPusher_create();
 void RtspPusher_destroy(KdRtspPusher *p);
 void RtspPusher_DeInitAll(void);
 int RtspPusher_Init(KdRtspPusher *p, int video_width, int video_height, const char *url, int fps, const char *transport);
+int RtspPusher_InitWithAudio(KdRtspPusher *p, int video_width, int video_height, const char *url, int fps, const char *transport);
 void RtspPusher_DeInit(KdRtspPusher *p);
 int RtspPusher_Open(KdRtspPusher *p);
 void RtspPusher_Close(KdRtspPusher *p);
 int RtspPusher_PushVideoData(KdRtspPusher *p, const uint8_t *data, size_t size, bool key_frame, uint64_t timestamp);
 int RtspPusher_PushVideoHeader(KdRtspPusher *p, const uint8_t *data, size_t size);
+int RtspPusher_PushAudioData(KdRtspPusher *p, const uint8_t *data, size_t size, uint64_t timestamp);
 
 KdRtspPlayer *RtspPlayer_create(void);
 int RtspPlayer_count(void);

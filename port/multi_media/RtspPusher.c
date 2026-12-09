@@ -48,6 +48,8 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_1(rtsppusher_destroy_obj, mp_rtsppusher_destroy);
 //|         """Perform rtsppusher create for multimedia.rtsp_pusher."""
 //|     def rtsppusher_init(self, video_width: Any, video_height: Any, url: Any, fps: Any = 25, transport: Any = "tcp", /) -> Any:
 //|         """Perform rtsppusher init for multimedia.rtsp_pusher."""
+//|     def rtsppusher_init_with_audio(self, video_width: Any, video_height: Any, url: Any, fps: Any = 25, transport: Any = "tcp", /) -> Any:
+//|         """Initialize multimedia.rtsp_pusher with H.264 video and 8 kHz mono G.711 mu-law audio."""
 //|     def rtsppusher_deinit(self, /) -> Any:
 //|         """Perform rtsppusher deinit for multimedia.rtsp_pusher."""
 //|     def rtsppusher_destroy(self, /) -> Any:
@@ -60,6 +62,8 @@ STATIC MP_DEFINE_CONST_FUN_OBJ_1(rtsppusher_destroy_obj, mp_rtsppusher_destroy);
 //|         """Perform rtsppusher pushvideodata for multimedia.rtsp_pusher."""
 //|     def rtsppusher_pushvideoheader(self, data: Any, size: Any, /) -> Any:
 //|         """Push SPS/PPS header (Annex-B) to multimedia.rtsp_pusher. Must be called before rtsppusher_open()."""
+//|     def rtsppusher_pushaudiodata(self, data: Any, size: Any, timestamp: Any, /) -> Any:
+//|         """Push G.711 mu-law audio data using the same microsecond timeline as video."""
 
 STATIC mp_obj_t mp_rtsppusher_init(size_t n_args, const mp_obj_t *args) {
     // args[0]: self
@@ -82,6 +86,22 @@ STATIC mp_obj_t mp_rtsppusher_init(size_t n_args, const mp_obj_t *args) {
     return mp_obj_new_int(RtspPusher_Init(mp_rtsppusher_get(args[0]), video_width, video_height, url, fps, transport));
 }
 STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rtsppusher_init_obj, 4, 6, mp_rtsppusher_init);
+
+STATIC mp_obj_t mp_rtsppusher_init_with_audio(size_t n_args, const mp_obj_t *args) {
+    int video_width = mp_obj_get_int(args[1]);
+    int video_height = mp_obj_get_int(args[2]);
+    const char *url = mp_obj_str_get_str(args[3]);
+    int fps = 25;
+    const char *transport = "tcp";
+    if (n_args > 4) {
+        fps = mp_obj_get_int(args[4]);
+    }
+    if (n_args > 5) {
+        transport = mp_obj_str_get_str(args[5]);
+    }
+    return mp_obj_new_int(RtspPusher_InitWithAudio(mp_rtsppusher_get(args[0]), video_width, video_height, url, fps, transport));
+}
+STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rtsppusher_init_with_audio_obj, 4, 6, mp_rtsppusher_init_with_audio);
 
 STATIC mp_obj_t mp_rtsppusher_deinit(mp_obj_t self_in) {
     RtspPusher_DeInit(mp_rtsppusher_get(self_in));
@@ -124,6 +144,25 @@ STATIC mp_obj_t mp_rtsppusher_pushvideoheader(size_t n_args, const mp_obj_t *arg
 }
 STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rtsppusher_pushvideoheader_obj, 3, 3, mp_rtsppusher_pushvideoheader);
 
+STATIC mp_obj_t mp_rtsppusher_pushaudiodata(size_t n_args, const mp_obj_t *args) {
+    (void)n_args;
+    mp_buffer_info_t bufinfo;
+    mp_get_buffer_raise(args[1], &bufinfo, MP_BUFFER_READ);
+    mp_int_t size_in = mp_obj_get_int(args[2]);
+    if (size_in < 0 || (size_t)size_in > bufinfo.len) {
+        mp_raise_ValueError(MP_ERROR_TEXT("audio size out of range"));
+    }
+    mp_int_t timestamp = mp_obj_get_int(args[3]);
+    if (timestamp < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("timestamp must be nonnegative"));
+    }
+    return mp_obj_new_int(RtspPusher_PushAudioData(mp_rtsppusher_get(args[0]),
+                                                   (const uint8_t *)bufinfo.buf,
+                                                   (size_t)size_in,
+                                                   (uint64_t)timestamp));
+}
+STATIC MP_DEFINE_CONST_FUN_OBJ_VAR_BETWEEN(rtsppusher_pushaudiodata_obj, 4, 4, mp_rtsppusher_pushaudiodata);
+
 
 STATIC const mp_rom_map_elem_t RtspPusher_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_rtsppusher) },
@@ -131,11 +170,13 @@ STATIC const mp_rom_map_elem_t RtspPusher_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_rtsppusher_destroy), MP_ROM_PTR(&rtsppusher_destroy_obj) },
     { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&rtsppusher_destroy_obj) },
     { MP_ROM_QSTR(MP_QSTR_rtsppusher_init), MP_ROM_PTR(&rtsppusher_init_obj) },
+    { MP_ROM_QSTR(MP_QSTR_rtsppusher_init_with_audio), MP_ROM_PTR(&rtsppusher_init_with_audio_obj) },
     { MP_ROM_QSTR(MP_QSTR_rtsppusher_deinit), MP_ROM_PTR(&rtsppusher_deinit_obj) },
     { MP_ROM_QSTR(MP_QSTR_rtsppusher_open), MP_ROM_PTR(&rtsppusher_open_obj) },
     { MP_ROM_QSTR(MP_QSTR_rtsppusher_close), MP_ROM_PTR(&rtsppusher_close_obj) },
     { MP_ROM_QSTR(MP_QSTR_rtsppusher_pushvideodata), MP_ROM_PTR(&rtsppusher_pushvideodata_obj) },
     { MP_ROM_QSTR(MP_QSTR_rtsppusher_pushvideoheader), MP_ROM_PTR(&rtsppusher_pushvideoheader_obj) },
+    { MP_ROM_QSTR(MP_QSTR_rtsppusher_pushaudiodata), MP_ROM_PTR(&rtsppusher_pushaudiodata_obj) },
 };
 
 STATIC MP_DEFINE_CONST_DICT(RtspPusher_locals_dict, RtspPusher_locals_dict_table);

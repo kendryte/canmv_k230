@@ -35,7 +35,8 @@ class Stream:
                 enable_codec=True,
                 frames_per_buffer=1024,
                 start=True,
-                stream_callback=None):
+                stream_callback=None,
+                avsync=False):
         """Initialize the object.
         Args:
             PA_manager: PyAudio object managing this stream.
@@ -50,6 +51,7 @@ class Stream:
             frames_per_buffer: Number of samples in each audio buffer.
             start: Whether to start immediately after creation.
             stream_callback: Audio stream callback function.
+            avsync: Enable hardware AO playback clock tracking.
         """
 
         if ((input == False and output == False) or (input == True and output == True)):
@@ -74,6 +76,7 @@ class Stream:
         self._output_device_index = output_device_index
         self._enable_codec = enable_codec
         self._stream_callback = stream_callback
+        self._avsync = avsync
         self.device_type = DEVICE_I2S
 
     def start_stream(self):
@@ -139,7 +142,8 @@ class Write_stream(Stream):
                 enable_codec=True,
                 frames_per_buffer=1024,
                 start=True,
-                stream_callback=None):
+                stream_callback=None,
+                avsync=False):
         """Initialize the object.
         Args:
             PA_manager: PyAudio object managing this stream.
@@ -154,8 +158,9 @@ class Write_stream(Stream):
             frames_per_buffer: Number of samples in each audio buffer.
             start: Whether to start immediately after creation.
             stream_callback: Audio stream callback function.
+            avsync: Enable hardware AO playback clock tracking.
         """
-        super().__init__(PA_manager,rate,channels,format,input,output,input_device_index,output_device_index,enable_codec,frames_per_buffer,start,stream_callback)
+        super().__init__(PA_manager,rate,channels,format,input,output,input_device_index,output_device_index,enable_codec,frames_per_buffer,start,stream_callback,avsync)
         if (None == self._output_device_index or 0 == self._output_device_index):
             self._ao_dev = 0
             self._ao_chn = 0
@@ -167,6 +172,7 @@ class Write_stream(Stream):
             self._ao_chn = 0
 
         self._audio_frame = k_audio_frame()
+        self._play_pts = k_u64_ptr()
         self._audio_handle = -1
         self._start_stream = False
         self._frame_poolid = -1
@@ -214,6 +220,7 @@ class Write_stream(Stream):
             if (not (Write_stream.dev_chn_enable[0] and Write_stream.dev_chn_enable[1])):
                 aio_dev_attr = k_aio_dev_attr()
                 aio_dev_attr.audio_type = KD_AUDIO_OUTPUT_TYPE_I2S
+                aio_dev_attr.avsync = 1 if self._avsync else 0
                 aio_dev_attr.kd_audio_attr.i2s_attr.sample_rate = self._rate
                 aio_dev_attr.kd_audio_attr.i2s_attr.bit_width = self._format
                 aio_dev_attr.kd_audio_attr.i2s_attr.chn_cnt = 2
@@ -267,14 +274,60 @@ class Write_stream(Stream):
             Write_stream.dev_chn_enable[self._ao_chn] = False
             self._start_stream = False
 
-    def write(self,data):
+    def write(self, data, pts_ms=None, timeout_ms=1000, cancel_cb=None):
         """Write data to the output.
         Args:
             data: Media data to write.
+            pts_ms: Optional presentation timestamp in milliseconds for A/V sync.
+            timeout_ms: Per-frame AO send timeout in milliseconds.
+            cancel_cb: Optional zero-arg callable returning True to abort writing.
         """
         if (self._start_stream):
-            uctypes.bytearray_at(self._audio_frame.virt_addr,  self._audio_frame.len)[:] = data
-            return kd_mpi_ao_send_frame(self._ao_dev, self._ao_chn, self._audio_frame, 1000)
+            frame_len = self._audio_frame.len
+            if frame_len <= 0:
+                return -1
+            mv = memoryview(data)
+            total = len(mv)
+            if total == 0:
+                return 0
+            dst = memoryview(uctypes.bytearray_at(self._audio_frame.virt_addr, frame_len))
+            bytes_per_sec = self._rate * self._channels * self._parent.get_sample_size(self._format)
+            offset = 0
+            ret = 0
+            while offset < total:
+                if cancel_cb is not None and cancel_cb():
+                    return 0
+                chunk = mv[offset:offset + frame_len]
+                n = len(chunk)
+                if n == frame_len:
+                    dst[:] = chunk
+                else:
+                    dst[0:n] = chunk
+                    dst[n:frame_len] = bytes(frame_len - n)
+                if pts_ms is not None:
+                    delta_ms = (offset * 1000) // bytes_per_sec if bytes_per_sec > 0 else 0
+                    self._audio_frame.time_stamp = pts_ms + delta_ms
+                    self._audio_frame.seq = 1
+                else:
+                    self._audio_frame.time_stamp = 0
+                    self._audio_frame.seq = 0
+                ret = kd_mpi_ao_send_frame(self._ao_dev, self._ao_chn, self._audio_frame, timeout_ms)
+                if ret != 0:
+                    return ret
+                offset += n
+            return ret
+
+    def get_play_pts(self):
+        """Return the current hardware AO playback clock in microseconds, or None."""
+        if (self._start_stream and kd_mpi_ao_get_play_pts(self._play_pts) == 0):
+            return self._play_pts.value
+        return None
+
+    def reset(self):
+        """Flush queued AO audio and reset the hardware playback clock."""
+        if (self._start_stream):
+            kd_mpi_ao_disable_chn(self._ao_dev, self._ao_chn)
+            kd_mpi_ao_enable_chn(self._ao_dev, self._ao_chn)
 
     def close(self):
         """Close the object and release resources.
@@ -314,7 +367,8 @@ class Read_stream(Stream):
                 enable_codec=True,
                 frames_per_buffer=1024,
                 start=True,
-                stream_callback=None):
+                stream_callback=None,
+                avsync=False):
         """Initialize the object.
         Args:
             PA_manager: PyAudio object managing this stream.
@@ -329,8 +383,9 @@ class Read_stream(Stream):
             frames_per_buffer: Number of samples in each audio buffer.
             start: Whether to start immediately after creation.
             stream_callback: Audio stream callback function.
+            avsync: Enable hardware AO playback clock tracking.
         """
-        super().__init__(PA_manager,rate,channels,format,input,output,input_device_index,output_device_index,enable_codec,frames_per_buffer,start,stream_callback)
+        super().__init__(PA_manager,rate,channels,format,input,output,input_device_index,output_device_index,enable_codec,frames_per_buffer,start,stream_callback,avsync)
         #i2s device 0;pdm device 1
         if (None == self._input_device_index or 0 == self._input_device_index):
             self._ai_dev = 0
@@ -345,6 +400,7 @@ class Read_stream(Stream):
             self._ai_chn = 0
 
         self._audio_frame = k_audio_frame()
+        self._last_timestamp = 0
         self._start_stream = False
 
         if (self._is_running):
@@ -455,6 +511,7 @@ class Read_stream(Stream):
             if (0 != ret):
                 return None
 
+            self._last_timestamp = self._audio_frame.time_stamp
             vir_data = kd_mpi_sys_mmap(self._audio_frame.phys_addr, self._audio_frame.len)
             try:
                 return uctypes.bytes_at(vir_data,self._audio_frame.len)
@@ -478,6 +535,10 @@ class Read_stream(Stream):
                     raise ValueError("pdm chn %d error"%(chn))
 
                 return self._read_frame(chn, block)
+
+    def last_timestamp(self):
+        """Return the hardware capture timestamp (microseconds) of the last read frame."""
+        return self._last_timestamp
 
     def close(self):
         """Close the object and release resources.

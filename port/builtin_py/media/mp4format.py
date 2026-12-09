@@ -93,7 +93,9 @@ class Mp4Container:
         self.idr_size = 0
         self.idr_pts = 0
         self.count = 0
-        self.audio_timestamp = 0
+        self.last_audio_pts_us = None
+        self.audio_sample_rate = 8000
+        self.audio_frame_samples = 8000 // 25
 
     def Create(self, mp4Cfg):
         """Create a media channel.
@@ -111,8 +113,10 @@ class Mp4Container:
             CHANNELS = 1
             RATE = 8000
             CHUNK = RATE//25
+            self.audio_sample_rate = RATE
+            self.audio_frame_samples = CHUNK
+            self.last_audio_pts_us = None
             self.pyaudio = PyAudio()
-            self.pyaudio.initialize(CHUNK)
 
             if mp4Cfg.muxerCfg.audio_payload_type == self.MP4_CODEC_ID_G711U:
                 self.aenc = g711.Encoder(K_PT_G711U,CHUNK)
@@ -219,28 +223,36 @@ class Mp4Container:
                 frame_data.data_length = self.idr_size
                 frame_data.time_stamp = self.idr_pts
                 self.get_idr = 1
-                self.video_start_timestamp = frame_data.time_stamp
             else:
                 self.venc.ReleaseStream(self.stream_data)
                 return
 
-        frame_data.time_stamp = frame_data.time_stamp - self.video_start_timestamp
-        #print("video timestamp:",frame_data.time_stamp)
+        # Keep hardware STC microsecond timestamps intact so mp4_format normalizes
+        # video and audio against a shared origin.
         ret = kd_mp4_write_frame(self.mp4_handle, self.mp4_video_track_handle, frame_data)
         if ret:
             raise OSError("Mp4Container, kd_mp4_write_frame failed.")
 
         self.venc.ReleaseStream(self.stream_data)
 
-        audio_data = self.audio_stream.read(block=False)
-        if (audio_data):
+        audio_frame_us = (self.audio_frame_samples * 1000000) // self.audio_sample_rate
+        while True:
+            audio_data = self.audio_stream.read(block=False)
+            if not audio_data:
+                break
+            audio_ts = self.audio_stream.last_timestamp()
+            if audio_ts and audio_ts > 0:
+                self.last_audio_pts_us = audio_ts
+            elif self.last_audio_pts_us is not None:
+                self.last_audio_pts_us += audio_frame_us
+                audio_ts = self.last_audio_pts_us
+            else:
+                continue
             enc_data = self.aenc.encode(audio_data)
             frame_data.codec_id = self.audio_payload_type
             frame_data.data = uctypes.addressof(enc_data)
             frame_data.data_length = len(enc_data)
-            frame_data.time_stamp = self.audio_timestamp
-            self.audio_timestamp += 40*1000
-            #print("audio timestamp:",frame_data.time_stamp)
+            frame_data.time_stamp = audio_ts
             ret = kd_mp4_write_frame(self.mp4_handle, self.mp4_audio_track_handle, frame_data)
             if ret:
                 raise OSError("Mp4Container, write audio stream failed.")

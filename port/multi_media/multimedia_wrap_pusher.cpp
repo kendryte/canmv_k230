@@ -41,8 +41,7 @@ void RtspPusher_DeInitAll(void) {
     }
 }
 
-int RtspPusher_Init(KdRtspPusher *p, int video_width, int video_height, const char *url, int fps, const char *transport) {
-    RtspPusherInitParam param;
+static void fill_pusher_param(RtspPusherInitParam &param, int video_width, int video_height, const char *url, int fps, const char *transport) {
     param.video_width = video_width;
     param.video_height = video_height;
     param.video_fps = fps;
@@ -60,7 +59,18 @@ int RtspPusher_Init(KdRtspPusher *p, int video_width, int video_height, const ch
     }
 
     param.on_event = nullptr;
+}
+
+int RtspPusher_Init(KdRtspPusher *p, int video_width, int video_height, const char *url, int fps, const char *transport) {
+    RtspPusherInitParam param;
+    fill_pusher_param(param, video_width, video_height, url, fps, transport);
     return p->Init(param);
+}
+
+int RtspPusher_InitWithAudio(KdRtspPusher *p, int video_width, int video_height, const char *url, int fps, const char *transport) {
+    RtspPusherInitParam param;
+    fill_pusher_param(param, video_width, video_height, url, fps, transport);
+    return p->InitWithAudio(param);
 }
 
 void RtspPusher_DeInit(KdRtspPusher *p) {
@@ -81,4 +91,8 @@ int RtspPusher_PushVideoData(KdRtspPusher *p, const uint8_t *data, size_t size, 
 
 int RtspPusher_PushVideoHeader(KdRtspPusher *p, const uint8_t *data, size_t size) {
     return p->PushVideoHeader(data, size);
+}
+
+int RtspPusher_PushAudioData(KdRtspPusher *p, const uint8_t *data, size_t size, uint64_t timestamp) {
+    return p->PushAudioData(data, size, timestamp);
 }

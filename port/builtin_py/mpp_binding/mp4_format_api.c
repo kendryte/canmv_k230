@@ -36,8 +36,19 @@
 #define FUNC_FILE "mp4_format_func_def.h"
 #include "func_def.h"
 
+STATIC mp_obj_t _kd_mp4_seek(mp_obj_t handle_obj, mp_obj_t timestamp_us_obj) {
+    KD_HANDLE handle = (KD_HANDLE)(uintptr_t)mp_obj_get_int(handle_obj);
+    mp_int_t timestamp_us = mp_obj_get_int(timestamp_us_obj);
+    if (timestamp_us < 0) {
+        mp_raise_ValueError(MP_ERROR_TEXT("timestamp must be nonnegative"));
+    }
+    return mp_obj_new_int(kd_mp4_seek(handle, (uint64_t)timestamp_us));
+}
+STATIC MP_DEFINE_CONST_FUN_OBJ_2(kd_mp4_seek_obj, _kd_mp4_seek);
+
 STATIC const mp_rom_map_elem_t mp4_format_api_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_mp4_format_api) },
+    { MP_ROM_QSTR(MP_QSTR_kd_mp4_seek), MP_ROM_PTR(&kd_mp4_seek_obj) },
 #define FUNC_ADD
 #define FUNC_FILE "mp4_format_func_def.h"
 #include "func_def.h"

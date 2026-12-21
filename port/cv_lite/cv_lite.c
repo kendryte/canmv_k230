@@ -1221,6 +1221,7 @@ STATIC mp_obj_t cv_lite_rgb888_denoise_fast(size_t n_args, const mp_obj_t *args)
     rgb888_denoise_fast(frame_shape, img_data, method, strength, result);
     // 构造返回的 numpy 对象（共享内存，不复制）
     size_t ndarray_shape[4];
+    ndarray_shape[0] = 1;
     ndarray_shape[1] = frame_shape.height;
     ndarray_shape[2] = frame_shape.width;
     ndarray_shape[3] = frame_shape.channel;
@@ -1286,6 +1287,7 @@ STATIC mp_obj_t cv_lite_rgb888_dilate(size_t n_args, const mp_obj_t *args)
     rgb888_dilate(frame_shape, img_data, kernel_size, iterations, threshold_value, result);
     // 构造返回的 numpy 对象（共享内存，不复制）
     size_t ndarray_shape[4];
+    ndarray_shape[0] = 1;
     ndarray_shape[1] = frame_shape.height;
     ndarray_shape[2] = frame_shape.width;
     ndarray_shape[3] = 1;
@@ -1318,6 +1320,7 @@ STATIC mp_obj_t cv_lite_rgb888_open(size_t n_args, const mp_obj_t *args)
     rgb888_open(frame_shape, img_data, kernel_size, iterations, threshold_value, result);
     // 构造返回的 numpy 对象（共享内存，不复制）
     size_t ndarray_shape[4];
+    ndarray_shape[0] = 1;
     ndarray_shape[1] = frame_shape.height;
     ndarray_shape[2] = frame_shape.width;
     ndarray_shape[3] = 1;
@@ -1350,6 +1353,7 @@ STATIC mp_obj_t cv_lite_rgb888_close(size_t n_args, const mp_obj_t *args)
     rgb888_close(frame_shape, img_data, kernel_size, iterations,threshold_value,  result);
     // 构造返回的 numpy 对象（共享内存，不复制）
     size_t ndarray_shape[4];
+    ndarray_shape[0] = 1;
     ndarray_shape[1] = frame_shape.height;
     ndarray_shape[2] = frame_shape.width;
     ndarray_shape[3] = 1;
@@ -1380,9 +1384,10 @@ STATIC mp_obj_t cv_lite_rgb888_gradient(size_t n_args, const mp_obj_t *args)
     rgb888_gradient(frame_shape, img_data, kernel_size, iterations, threshold_value, result);
     // 构造返回的 numpy 对象（共享内存，不复制）
     size_t ndarray_shape[4];
+    ndarray_shape[0] = 1;
     ndarray_shape[1] = frame_shape.height;
     ndarray_shape[2] = frame_shape.width;
-    ndarray_shape[3] = frame_shape.channel;
+    ndarray_shape[3] = 1;
     ndarray_obj_t *out = ndarray_new_ndarray(4, ndarray_shape, NULL, NDARRAY_UINT8);
     uint8_t *out_data = (uint8_t *)out->array;
     hal_rvv_memcpy(out_data, result, frame_shape.width * frame_shape.height); // 独立返回一份数据
@@ -1410,9 +1415,10 @@ STATIC mp_obj_t cv_lite_rgb888_tophat(size_t n_args, const mp_obj_t *args)
     rgb888_tophat(frame_shape, img_data, kernel_size, iterations, threshold_value, result);
     // 构造返回的 numpy 对象（共享内存，不复制）
     size_t ndarray_shape[4];
+    ndarray_shape[0] = 1;
     ndarray_shape[1] = frame_shape.height;
     ndarray_shape[2] = frame_shape.width;
-    ndarray_shape[3] = frame_shape.channel;
+    ndarray_shape[3] = 1;
     ndarray_obj_t *out = ndarray_new_ndarray(4, ndarray_shape, NULL, NDARRAY_UINT8);
     uint8_t *out_data = (uint8_t *)out->array;
     hal_rvv_memcpy(out_data, result, frame_shape.width * frame_shape.height); // 独立返回一份数据
@@ -1440,9 +1446,10 @@ STATIC mp_obj_t cv_lite_rgb888_blackhat(size_t n_args, const mp_obj_t *args)
     rgb888_blackhat(frame_shape, img_data, kernel_size, iterations, threshold_value, result);
     // 构造返回的 numpy 对象（共享内存，不复制）
     size_t ndarray_shape[4];
+    ndarray_shape[0] = 1;
     ndarray_shape[1] = frame_shape.height;
     ndarray_shape[2] = frame_shape.width;
-    ndarray_shape[3] = frame_shape.channel;
+    ndarray_shape[3] = 1;
     ndarray_obj_t *out = ndarray_new_ndarray(4, ndarray_shape, NULL, NDARRAY_UINT8);
     uint8_t *out_data = (uint8_t *)out->array;
     hal_rvv_memcpy(out_data, result, frame_shape.width * frame_shape.height); // 独立返回一份数据

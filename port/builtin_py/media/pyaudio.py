@@ -22,6 +22,98 @@ AUDIO_3A_ENABLE_AEC   = const(4)
 DEVICE_I2S = "i2s"
 DEVICE_PDM = "pdm"
 
+# Audio 3A limits of the K230 kernel (kernel/audio/src/ai). The checks below
+# mirror the kernel so enable_audio3a() can say why a setting is refused.
+AEC_MAX_FRAMES_PER_BUFFER = const(500)   # AEC reference frame: 1000 bytes of 16-bit samples
+AEC_REF_MAX_BYTES         = const(1000)  # longer AO frames are not used as AEC reference
+AGC_SAMPLE_RATES          = (8000, 16000, 32000, 48000)
+
+_AI_ERR_NAMES = {
+    -1609793534: "K_ERR_AI_INVALID_CHNID",
+    -1609793533: "K_ERR_AI_ILLEGAL_PARAM",
+    -1609793529: "K_ERR_AI_NOT_CONFIG",
+    -1609793527: "K_ERR_AI_NOT_PERM",
+}
+
+def _vqe_frame_size_valid(frame_size, rate):
+    """Whether speexdsp can process frames of frame_size samples (the kernel's
+    ai_vqe_frame_size_valid()): at most rate/10, only prime factors up to 17.
+    """
+    if frame_size <= 0 or frame_size > rate // 10:
+        return False
+    for f in range(2, 18):
+        while frame_size % f == 0:
+            frame_size //= f
+    return frame_size == 1
+
+def check_audio3a(rate, channels, format, frames_per_buffer, audio3a_value,
+                  device_type=DEVICE_I2S, ao_streams=()):
+    """Check an audio 3A setting against the K230 kernel limits.
+    Args:
+        rate: Input sample rate in Hz.
+        channels: Number of input channels.
+        format: Input sample format (paInt16, paInt24 or paInt32).
+        frames_per_buffer: Samples per channel in each input frame.
+        audio3a_value: Audio 3A feature bit mask.
+        device_type: DEVICE_I2S or DEVICE_PDM.
+        ao_streams: Running output streams, checked as AEC reference.
+    Returns:
+        (errors, warnings): two lists of messages. The kernel refuses a
+        setting with errors; warnings name features that are accepted but
+        have no effect, or that cannot work as configured.
+    """
+    errors = []
+    warnings = []
+    want_ans = (audio3a_value & AUDIO_3A_ENABLE_ANS) != 0
+    want_agc = (audio3a_value & AUDIO_3A_ENABLE_AGC) != 0
+    want_aec = (audio3a_value & AUDIO_3A_ENABLE_AEC) != 0
+    # Kernel channel count: I2S mono or stereo; pyaudio opens PDM as stereo.
+    kchannels = 2 if (device_type == DEVICE_PDM or channels != 1) else 1
+
+    if want_ans and not _vqe_frame_size_valid(frames_per_buffer * kchannels, rate):
+        errors.append("ANS cannot process %d samples per frame at %d Hz "
+                      "(frames_per_buffer x channels must be at most rate/10 and have "
+                      "no prime factor above 17)" % (frames_per_buffer * kchannels, rate))
+
+    if device_type == DEVICE_PDM:
+        if want_agc or want_aec:
+            warnings.append("PDM input supports ANS only; AEC and AGC are ignored")
+        return errors, warnings
+
+    if want_aec:
+        if format != paInt16:
+            errors.append("AEC needs 16-bit samples (paInt16)")
+        if frames_per_buffer > AEC_MAX_FRAMES_PER_BUFFER:
+            errors.append("AEC supports at most %d frames_per_buffer (the AEC reference "
+                          "frame holds %d bytes); got %d at %d Hz. Use for example "
+                          "rate=16000, frames_per_buffer=160"
+                          % (AEC_MAX_FRAMES_PER_BUFFER, AEC_REF_MAX_BYTES, frames_per_buffer, rate))
+        elif not _vqe_frame_size_valid(frames_per_buffer, rate):
+            errors.append("AEC cannot process %d frames_per_buffer at %d Hz (at most rate/10, "
+                          "no prime factor above 17)" % (frames_per_buffer, rate))
+        if channels != 1:
+            warnings.append("AEC processes one channel: only the first %d samples of each "
+                            "interleaved stereo frame are processed; use channels=1"
+                            % frames_per_buffer)
+        for ao in ao_streams:
+            ao_bytes = ao._frames_per_buffer * ao._channels * 2
+            if ao_bytes > AEC_REF_MAX_BYTES:
+                warnings.append("output frames of %d bytes are longer than the %d-byte AEC "
+                                "reference and are dropped: no echo is cancelled. Play with "
+                                "frames_per_buffer x channels x 2 <= %d"
+                                % (ao_bytes, AEC_REF_MAX_BYTES, AEC_REF_MAX_BYTES))
+            elif ao._rate != rate or ao._channels != 1 or ao._frames_per_buffer != frames_per_buffer:
+                warnings.append("AEC reference does not match the input (output %d Hz, %d "
+                                "channel(s), %d frames_per_buffer); play mono at the input "
+                                "rate and frames_per_buffer"
+                                % (ao._rate, ao._channels, ao._frames_per_buffer))
+
+    if want_agc and rate not in AGC_SAMPLE_RATES:
+        warnings.append("AGC supports 8000, 16000, 32000 and 48000 Hz; the kernel turns "
+                        "AGC off at %d Hz" % rate)
+
+    return errors, warnings
+
 class Stream:
     def __init__(self,
                 PA_manager,
@@ -569,7 +661,23 @@ class Read_stream(Stream):
         """Configure audio 3A processing.
         Args:
             audio3a_value: Audio 3A feature bit mask.
+        Raises:
+            ValueError: The setting is outside the kernel limits (see
+                check_audio3a()) or the kernel refused it.
+        Notes:
+            Settings that are accepted but have no effect (AGC at an
+            unsupported rate, AEC with an unusable reference) print a warning.
         """
+        ao_streams = [s for s in self._parent._streams
+                      if isinstance(s, Write_stream) and s._start_stream]
+        errors, warnings = check_audio3a(self._rate, self._channels, self._format,
+                                         self._frames_per_buffer, audio3a_value,
+                                         self.device_type, ao_streams)
+        if errors:
+            raise ValueError("enable_audio3a: " + "; ".join(errors))
+        for w in warnings:
+            print("enable_audio3a warning: " + w)
+
         aio_vqe_enable = k_ai_vqe_enable()
         if (audio3a_value & AUDIO_3A_ENABLE_ANS):
             aio_vqe_enable.ans_enable = True
@@ -583,11 +691,11 @@ class Read_stream(Stream):
             for i in range(self._pdm_chncnt):
                 ret = kd_mpi_ai_set_vqe_attr(self._ai_dev, i, aio_vqe_enable)
                 if (0 != ret):
-                    raise ValueError(("kd_mpi_ai_set_vqe_attr failed:%d")%(ret))
+                    raise ValueError(("kd_mpi_ai_set_vqe_attr failed:%d (%s)")%(ret, _AI_ERR_NAMES.get(ret, "see kernel log")))
         else:
             ret = kd_mpi_ai_set_vqe_attr(self._ai_dev, self._ai_chn, aio_vqe_enable)
             if (0 != ret):
-                raise ValueError(("kd_mpi_ai_set_vqe_attr failed:%d")%(ret))
+                raise ValueError(("kd_mpi_ai_set_vqe_attr failed:%d (%s)")%(ret, _AI_ERR_NAMES.get(ret, "see kernel log")))
 
         return ret
 

@@ -1,8 +1,27 @@
 # aec_playrec.py
-# 多线程播放和录制音频
+# 多线程播放和录制音频，录制时开启回声消除(AEC)、自动增益(AGC)和降噪(ANS)
+# Play audio and record it at the same time with AEC, AGC and ANS enabled.
+#
+# K230 AEC limits / K230 AEC 限制:
+#   - 16-bit mono input, at most 500 samples per frame
+#     输入为16位单声道，每帧最多500个采样点
+#   - the played (AO) frames are the echo reference only when each frame is at
+#     most 1000 bytes, and should match the input frame
+#     播放(AO)帧不超过1000字节时才会作为回声参考，且应与输入帧一致
+#   - AGC supports 8000/16000/32000/48000 Hz
+#     AGC 支持 8000/16000/32000/48000 Hz
+# So this demo plays and records 16 kHz mono with 10 ms frames (160 samples,
+# 320 bytes). PLAY_FILE should be a 16-bit mono WAV at AEC_RATE; if it is missing
+# or has another format, a test tone is generated into TONE_FILE and played
+# instead (PLAY_FILE is left unchanged).
+# 因此本示例以16 kHz单声道、10 ms帧(160个采样点，320字节)播放和录制。PLAY_FILE应为
+# AEC_RATE的16位单声道WAV；若文件不存在或格式不符，则生成测试音频到TONE_FILE并播放
+# (不会修改PLAY_FILE)。
 
 import os
 import _thread
+import math
+import array
 from media.media import *
 from media.pyaudio import *
 import media.wave as wave
@@ -16,7 +35,12 @@ play_thread_done = False # 播放线程是否结束
 record_thread_done = False # 录制线程是否结束
 play_thread_error = None
 record_thread_error = None
-DIV = 50
+
+AEC_RATE = 16000         # 采样率 / sample rate (Hz)
+AEC_CHANNELS = 1         # 单声道 / mono
+DIV = 100                # 每秒帧数: 16000 // 100 = 160 采样点 (10 ms) / frames per second
+TONE_SECONDS = 5         # 生成的测试音频时长 / length of the generated test tone
+TONE_FILE = '/data/aec_tone_16k.wav' # 生成的测试音频 / generated test tone
 
 def exit_check():
     try:
@@ -46,6 +70,45 @@ def get_wav_duration(wf):
     if framerate > 0:
         return nframes / framerate
     return 0
+
+def generate_tone_wav(filename, rate, seconds):
+    """生成16位单声道测试音频：每秒交替 500 Hz / 1000 Hz 音调
+    Write a 16-bit mono test tone: 500 Hz and 1000 Hz, alternating each second.
+    """
+    wf = wave.open(filename, 'wb')
+    try:
+        wf.set_channels(1)
+        wf.set_sampwidth(2)
+        wf.set_framerate(rate)
+        for sec in range(seconds):
+            freq = 500 if sec % 2 == 0 else 1000
+            period = rate // freq
+            one = array.array('h', [int(8000 * math.sin(2 * math.pi * i / period))
+                                    for i in range(period)])
+            wf.write_frames_raw(bytes(one) * (rate // period))
+    finally:
+        wf.close()
+
+def open_play_wav(filename):
+    """打开播放文件；格式不适合AEC时生成并打开测试音频
+    Open the playback WAV; if it does not fit AEC, generate and open TONE_FILE.
+    """
+    try:
+        wf = wave.open(filename, 'rb')
+    except Exception as e:
+        wf = None
+        reason = "cannot open (%s)" % e
+    if wf is not None:
+        if (wf.get_channels() == AEC_CHANNELS and wf.get_sampwidth() == 2
+                and wf.get_framerate() == AEC_RATE):
+            return wf
+        reason = "%d Hz, %d channel(s), %d-bit" % (
+            wf.get_framerate(), wf.get_channels(), wf.get_sampwidth() * 8)
+        wf.close()
+    print(f"{filename}: {reason}; AEC needs {AEC_RATE} Hz mono 16-bit")
+    print(f"Generating a {TONE_SECONDS}s test tone: {TONE_FILE}")
+    generate_tone_wav(TONE_FILE, AEC_RATE, TONE_SECONDS)
+    return wave.open(TONE_FILE, 'rb')
 
 def play_thread_func(stream, wf):
     """播放线程函数"""
@@ -147,19 +210,20 @@ def play_and_record(play_filename, record_filename, duration):
     try:
         init_global_pyaudio()
 
-        wf_play = wave.open(play_filename, 'rb')
-        channels = wf_play.get_channels()
-        rate = wf_play.get_framerate()
+        wf_play = open_play_wav(play_filename)
+        channels = AEC_CHANNELS
+        rate = AEC_RATE
         wav_duration = get_wav_duration(wf_play)
         actual_duration = max(duration, wav_duration)
+        print(f"AEC config: {rate} Hz, {channels} channel(s), {rate // DIV} samples per frame")
         print(f"WAV duration: {wav_duration:.2f}s, record duration: {actual_duration:.2f}s")
 
         play_stream = global_p.open(
-            format=global_p.get_format_from_width(wf_play.get_sampwidth()),
+            format=paInt16,
             channels=channels,
             rate=rate,
             output=True,
-            frames_per_buffer=int(rate/DIV)
+            frames_per_buffer=rate//DIV
         )
         play_stream.volume(vol=85)
         print(f"Play volume: {play_stream.volume()}")
@@ -224,7 +288,7 @@ def play_and_record(play_filename, record_filename, duration):
 if __name__ == "__main__":
     os.exitpoint(os.EXITPOINT_ENABLE)
     print("AEC play and record start")
-    PLAY_FILE = '/data/test.wav' # Created by audio.py.
+    PLAY_FILE = TONE_FILE # 16 kHz mono 16-bit WAV; a test tone is generated if missing
     RECORD_FILE = '/data/record.wav'
     DURATION = 30
     play_and_record(PLAY_FILE, RECORD_FILE, DURATION)

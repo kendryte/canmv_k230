@@ -77,6 +77,18 @@ pixel-clock divider's 8-bit range. The release deadline covers three frame
 periods with a 1000 ms minimum; wait failures retain the buffer and its
 ownership for retry.
 
+## Watchdog Ownership
+
+`unit_test/board/wdt_gc.py` runs on a test board only and ends in a watchdog
+reset. Copy it to the board and run it as a script. It passes if it prints
+`WDT_GC close passed` for `auto_close = True` and `False`, then
+`WDT_GC expect reset, auto_close = False`, and the board resets within 5 seconds.
+A reset without the last line, or an `AssertionError`, is a failure.
+
+After the reset, import `wdt_gc` from the REPL and call `wdt_gc.check_gc(True)`:
+it must also reset the board. The file header describes the soft reboot checks,
+which need Ctrl-D and are therefore done by hand.
+
 ## Current coverage
 - Functional unit tests for C sources:
   - `port/omv/common/array.c`

@@ -36,25 +36,25 @@
 typedef struct _machine_wdt_obj_t {
     mp_obj_base_t base;
     uint32_t      timeout;
-    int volatile active;
+    bool          auto_close;
 } machine_wdt_obj_t;
 
-static bool volatile machine_wdt_in_use = false;
+/* Keep the owner alive across normal GC. VM teardown still runs its finaliser. */
+MP_REGISTER_ROOT_POINTER(void* machine_wdt_active);
 
-static void machine_wdt_release(machine_wdt_obj_t* self)
+static int machine_wdt_release(machine_wdt_obj_t* self)
 {
-    if (!self->active) {
-        return;
+    if (MP_STATE_PORT(machine_wdt_active) != self) {
+        return 0;
     }
 
-    wdt_close();
-    self->active       = 0;
-    machine_wdt_in_use = false;
+    MP_STATE_PORT(machine_wdt_active) = NULL;
+    return wdt_close();
 }
 
 static void machine_wdt_ensure_active(machine_wdt_obj_t* self)
 {
-    if (!self->active) {
+    if (MP_STATE_PORT(machine_wdt_active) != self) {
         mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("watchdog is closed"));
     }
 }
@@ -77,27 +77,29 @@ static mp_obj_t mp_machine_wdt_make_new(const mp_obj_type_t* type_in, size_t n_a
     mp_arg_val_t args[MP_ARRAY_SIZE(allowed_args)];
     mp_arg_parse_all_kw_array(n_args, n_kw, all_args, MP_ARRAY_SIZE(allowed_args), allowed_args, args);
 
-    (void)args[ARG_auto_close];
-
     if (args[ARG_timeout].u_int <= 0) {
         mp_raise_ValueError(MP_ERROR_TEXT("WDT timeout too short"));
     }
 
-    if (machine_wdt_in_use) {
+    if (MP_STATE_PORT(machine_wdt_active) != NULL) {
         mp_raise_ValueError(MP_ERROR_TEXT("WDT is already in use"));
     }
 
     machine_wdt_obj_t* self = m_new_obj_with_finaliser(machine_wdt_obj_t);
 
-    self->base.type = &machine_wdt_type;
-    self->timeout   = args[ARG_timeout].u_int;
-    self->active    = 0;
+    self->base.type  = &machine_wdt_type;
+    self->timeout    = args[ARG_timeout].u_int;
+    self->auto_close = args[ARG_auto_close].u_bool;
 
     if (wdt_set_timeout(self->timeout) != 0) {
         goto err;
     }
 
     if (wdt_start() != 0) {
+        goto err;
+    }
+
+    if (!self->auto_close && wdt_set_auto_handoff(0) != 0) {
         goto err;
     }
 
@@ -109,13 +111,11 @@ static mp_obj_t mp_machine_wdt_make_new(const mp_obj_type_t* type_in, size_t n_a
         }
     }
 
-    self->active       = 1;
-    machine_wdt_in_use = true;
+    MP_STATE_PORT(machine_wdt_active) = self;
 
     return self;
 
 err:
-    machine_wdt_in_use = false;
     wdt_close();
 
     mp_raise_msg_varg(&mp_type_OSError, MP_ERROR_TEXT("wdt init error"));
@@ -137,11 +137,27 @@ static mp_obj_t machine_wdt_feed(mp_obj_t self_in)
 }
 static MP_DEFINE_CONST_FUN_OBJ_1(machine_wdt_feed_obj, machine_wdt_feed);
 
+static mp_obj_t machine_wdt_finalize(mp_obj_t self_in)
+{
+    machine_wdt_obj_t* self = MP_OBJ_TO_PTR(self_in);
+
+    (void)machine_wdt_release(self);
+
+    return mp_const_none;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(machine_wdt_finalize_obj, machine_wdt_finalize);
+
 static mp_obj_t machine_wdt_close(mp_obj_t self_in)
 {
     machine_wdt_obj_t* self = MP_OBJ_TO_PTR(self_in);
 
-    machine_wdt_release(self);
+    /* Explicit close is a planned handoff, unlike interpreter teardown. */
+    if (MP_STATE_PORT(machine_wdt_active) == self && !self->auto_close && wdt_set_auto_handoff(1) != 0) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("watchdog handoff failed"));
+    }
+    if (machine_wdt_release(self) != 0) {
+        mp_raise_msg(&mp_type_OSError, MP_ERROR_TEXT("watchdog close failed"));
+    }
 
     return mp_const_none;
 }
@@ -151,19 +167,19 @@ static MP_DEFINE_CONST_FUN_OBJ_1(machine_wdt_close_obj, machine_wdt_close);
 //| class WDT:
 //|     """machine.WDT object."""
 //|     def __init__(self, id: int = 1, timeout: int = 5, *, auto_close: bool = True) -> None:
-//|         """Create a machine.WDT object."""
+//|         """GC keeps active watchdogs alive. auto_close controls handoff on interpreter exit."""
 //|     def close(self, /) -> None:
-//|         """Release resources held by machine.WDT."""
+//|         """Return feeding to the kernel, even when auto_close=False."""
 //|     def feed(self, /) -> Any:
 //|         """Feed machine.WDT."""
 //|     def stop(self, /) -> Any:
-//|         """Stop machine.WDT."""
+//|         """Alias for close()."""
 
 
 static const mp_rom_map_elem_t machine_wdt_locals_dict_table[] = {
     { MP_ROM_QSTR(MP_QSTR_feed), MP_ROM_PTR(&machine_wdt_feed_obj) },
 
-    { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&machine_wdt_close_obj) },
+    { MP_ROM_QSTR(MP_QSTR___del__), MP_ROM_PTR(&machine_wdt_finalize_obj) },
     { MP_ROM_QSTR(MP_QSTR_close), MP_ROM_PTR(&machine_wdt_close_obj) },
     { MP_ROM_QSTR(MP_QSTR_stop), MP_ROM_PTR(&machine_wdt_close_obj) },
 };
